@@ -18,7 +18,8 @@ import numpy as np
 from ecp.evaluate import evaluate
 from ecp.generator import budget, make_network, observe
 from ecp.model import exposures, membership, scenarios, worst_loss
-from ecp.policies import POLICIES, random_selection, risk_matrix, risk_scale, select, two_stage
+from ecp.policies import (cheapest_within, parse_policy, random_selection, risk_matrix,
+                          risk_scale, select, two_stage)
 
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = ("label", "soft", "robust", "oracle")
@@ -281,20 +282,116 @@ class TestGenerator(unittest.TestCase):
             self.assertLessEqual(float(cost[x == 1].sum()), B)
 
 
+class TestCapRules(unittest.TestCase):
+    def test_parse_policy(self):
+        self.assertEqual(parse_policy("B0").mode, "random")
+        self.assertEqual(parse_policy("B3"), parse_policy("B3t1"))
+        spec = parse_policy("B2.t2s3")
+        self.assertEqual((spec.mode, spec.kind, spec.t, spec.s), ("cap", "soft", 2, 3))
+        spec = parse_policy("B3t2")
+        self.assertEqual((spec.mode, spec.kind, spec.t), ("minmax", "robust", 2))
+        for bad in ("B5", "B3.t3s0", "B3.t1", "X"):
+            with self.assertRaises(ValueError):
+                parse_policy(bad)
+
+    def test_cheapest_within_matches_brute_force(self):
+        rng = np.random.default_rng(14)
+        n, k, G = 5, 3, 4
+        infeasible_seen = 0
+        for case in range(40):
+            g, D, label, cost, B = random_instance(rng, G=G, n=n)
+            for kind in KINDS:
+                for t in (1, 2):
+                    W = risk_matrix(kind, t, g, D, label, G)
+                    for s in (0, 1, 2):
+                        cap = n - k - s
+                        best = math.inf
+                        for S in itertools.combinations(range(len(cost)), n):
+                            S = list(S)
+                            if cost[S].sum() <= B + 1e-9 and W[:, S].sum(axis=1).max() <= cap + 1e-9:
+                                best = min(best, float(cost[S].sum()))
+                        x, info = cheapest_within(W, cost, n, B, cap, scale=risk_scale(kind, D))
+                        if best == math.inf:
+                            infeasible_seen += 1
+                            self.assertIsNone(x, (case, kind, t, s))
+                            self.assertEqual(info.status1, 2)
+                        else:
+                            self.assertIsNotNone(x, (case, kind, t, s))
+                            self.assertAlmostEqual(float(cost @ x), best, places=6)
+                            self.assertLessEqual(float((W @ x).max()), cap + 1e-9)
+        self.assertGreater(infeasible_seen, 0)
+
+    def test_unmet_cap_falls_back_to_minmax(self):
+        # every provider may lie in domain 0, so no 3-set keeps the count of domain 0 at 1 or less
+        D = [frozenset({0, d}) for d in (1, 2, 3, 1, 2, 3)]
+        g = np.array([1, 2, 3, 1, 2, 3])
+        label = np.array([1, 2, 3, 1, 2, 3])
+        cost = np.ones(6)
+        x, info = select("B3.t1s0", g, D, label, cost, 3, 3.0, 4, k=2)
+        self.assertFalse(info.claimed)
+        self.assertTrue(info.fallback)
+        self.assertEqual(info.status1, 2)
+        self.assertEqual(int(x.sum()), 3)
+        x, info = select("B1.t1s0", g, D, label, cost, 3, 3.0, 4, k=2)
+        self.assertTrue(info.claimed)
+
+    def test_claimed_worst_case_sets_keep_the_margin(self):
+        rng = np.random.default_rng(15)
+        G, n, k = 4, 5, 2
+        checked = 0
+        for _ in range(60):
+            g, D, label, cost, B = random_instance(rng, m=8, G=G, n=n)
+            for t in (1, 2):
+                for s in (0, 1):
+                    x, info = select(f"B3.t{t}s{s}", g, D, label, cost, n, B, G, k=k)
+                    if not info.claimed:
+                        continue
+                    checked += 1
+                    S = list(np.flatnonzero(x))
+                    for assign in all_assignments(S, D):
+                        counts = np.bincount(np.array(assign), minlength=G)
+                        for T in scenarios(G, t):
+                            self.assertLessEqual(int(sum(counts[list(T)])), n - k - s)
+        self.assertGreater(checked, 0)
+
+
 class TestRunner(unittest.TestCase):
-    def test_tasks_are_deterministic(self):
+    def _module(self):
         spec = importlib.util.spec_from_file_location("run_sim", ROOT / "scripts" / "run_sim.py")
         run_sim = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(run_sim)
+        return run_sim
+
+    def test_tasks_are_deterministic(self):
+        run_sim = self._module()
+        policies = ["B0", "B1", "B2", "B3", "B4", "B2t2", "B3t2",
+                    {"rules": ["B1", "B2", "B3"], "t": [1, 2], "s": [0, 2]}, "B4.t1s0"]
         cond = {"name": "t", "m": 32, "G": 8, "n": 16, "k": 10, "dist": "skewed",
                 "budget_pct": 100, "amb": 0.5, "full_unknown": 0.0, "wrong": 0.1,
-                "wrong_mode": "random", "policies": list(POLICIES), "time_limit": 5.0}
+                "wrong_mode": "random", "policies": run_sim.expand_policies(policies),
+                "time_limit": 5.0}
         timing = {"time1", "time2"}
         first = run_sim.run_task((cond, 0, 1000, 3))[2]
         second = run_sim.run_task((cond, 0, 1000, 3))[2]
         strip = lambda recs: [{k: v for k, v in r.items() if k not in timing} for r in recs]
         self.assertEqual(strip(first), strip(second))
         self.assertTrue(all(r["selected"] and r["valid"] for r in first))
+        self.assertEqual(len(first), 3 * len(cond["policies"]))
+        self.assertTrue(all(len(r["sel"]) == 16 for r in first))
+
+    def test_gzip_output_is_byte_stable(self):
+        run_sim = self._module()
+        import tempfile
+        blobs = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "x.jsonl.gz"
+                raw, gz = run_sim.open_gz(path)
+                gz.write(b'{"a": 1}\n')
+                gz.close()
+                raw.close()
+                blobs.append(path.read_bytes())
+        self.assertEqual(blobs[0], blobs[1])
 
 
 if __name__ == "__main__":
