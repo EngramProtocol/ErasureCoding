@@ -1,27 +1,38 @@
 """Selection policies.
 
-B0    random feasible set
-B1    declared label: each provider counts only toward its declared domain
-B2    expected count: each provider counts 1/|D[i]| toward every candidate domain
-B3    worst case: each provider counts fully toward every candidate domain
-B4    oracle: true domains, used only as a reference
-B2t2, B3t2   the same information as B2 and B3, optimised for any two
-             simultaneous domain failures instead of one
+Information models: how much provider i counts toward a failure scenario T
+(a set of t failed domains), as seen by the policy.
 
-B1 to B4 and the t2 variants solve the same two-stage MILP:
-  stage 1  minimise t subject to sum x = n, cost.x <= B, W x <= t
-  stage 2  minimise cost.x subject to the same constraints and t <= t*
-Rows of W are failure scenarios (single domains or domain pairs), columns are
-providers. Stage 2 never trades risk for cost; no weighted mix of the two
-objectives is used. B2 weights are scaled by lcm(|D[i]|) so that both stages
-are pure integer programs and the stage-1 optimum is carried over exactly.
+  B1  declared label   1 if the declared label is in T
+  B2  expected count   |D[i] ∩ T| / |D[i]|
+  B3  worst case       1 if D[i] meets T
+  B4  true domain      1 if g[i] is in T (reference only)
+
+B0 draws a random feasible set. The counts are used by two decision rules.
+
+min-max (names B1 to B4, B2t2, B3t2)
+    stage 1 minimises the largest count over all scenarios of t domains;
+    stage 2 minimises cost without giving up the stage-1 optimum.
+
+cap (names B1.t1s0 to B4.t2s4)
+    the cheapest set within the budget whose count stays at most n - k - s in
+    every scenario of t domains. If no set meets the cap, the rule makes no
+    claim (claimed = False) and returns its min-max set instead.
+
+A claimed B3 cap set is certified: if every candidate set contains the true
+domain, the object survives any t failed domains with s fragments to spare,
+and it stays decodable when up to s selected providers are misdescribed.
+
+All problems are solved as integer programs with HiGHS through SciPy. B2
+weights are scaled by lcm(|D[i]|) so that every coefficient is an integer.
 """
 
 from __future__ import annotations
 
 import math
+import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import reduce
 from math import gcd
 from typing import Optional
@@ -31,15 +42,30 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 
 from .model import membership, one_hot, scenarios
 
-POLICIES = {
-    "B0": ("random", 1),
-    "B1": ("label", 1),
-    "B2": ("soft", 1),
-    "B3": ("robust", 1),
-    "B4": ("oracle", 1),
-    "B2t2": ("soft", 2),
-    "B3t2": ("robust", 2),
-}
+KINDS = {"B1": "label", "B2": "soft", "B3": "robust", "B4": "oracle"}
+_CAP = re.compile(r"(B[1-4])\.t([12])s(\d+)$")
+_MINMAX = re.compile(r"(B[1-4])(?:t([12]))?$")
+
+
+@dataclass(frozen=True)
+class Spec:
+    mode: str   # "random", "minmax" or "cap"
+    kind: str   # "random", "label", "soft", "robust" or "oracle"
+    t: int      # number of simultaneous failed domains the policy plans for
+    s: int = 0  # margin, cap rules only
+
+
+def parse_policy(name: str) -> Spec:
+    """B0, B1..B4 and B2t2/B3t2 (min-max), or B<j>.t<t>s<s> (cap rule)."""
+    if name == "B0":
+        return Spec("random", "random", 1, 0)
+    m = _CAP.match(name)
+    if m:
+        return Spec("cap", KINDS[m.group(1)], int(m.group(2)), int(m.group(3)))
+    m = _MINMAX.match(name)
+    if m:
+        return Spec("minmax", KINDS[m.group(1)], int(m.group(2) or 1), 0)
+    raise ValueError(f"unknown policy {name!r}")
 
 
 def risk_matrix(kind: str, t: int, g, D, label, G: int) -> np.ndarray:
@@ -69,14 +95,16 @@ def risk_matrix(kind: str, t: int, g, D, label, G: int) -> np.ndarray:
 
 @dataclass
 class SolveInfo:
-    status1: Optional[int] = None     # SciPy milp status, stage 1: 0 optimal, 1 limit reached, 2 infeasible
-    status2: Optional[int] = None     # same for stage 2
-    risk: Optional[float] = None      # worst-scenario value of the stage-1 selection, recomputed exactly
+    status1: Optional[int] = None     # SciPy milp status of the main problem: 0 optimal, 1 limit reached, 2 infeasible
+    status2: Optional[int] = None     # min-max stage 2, or the min-max fallback of a cap rule
+    risk: Optional[float] = None      # largest count over scenarios for the returned set, recomputed exactly
     risk_bound: Optional[float] = None
     risk_gap: Optional[float] = None
     time1: float = 0.0
     time2: float = 0.0
-    fallback: bool = False            # stage 2 gave no usable solution, stage-1 selection kept
+    fallback: bool = False            # min-max: stage-1 set kept; cap: no set met the cap, min-max set returned
+    claimed: Optional[bool] = None    # cap rules: a set within the cap was found
+    cap: Optional[int] = None         # cap rules: n - k - s
     tries: Optional[int] = None       # B0 only: sampling attempts
 
     def as_dict(self) -> dict:
@@ -98,9 +126,16 @@ def risk_scale(kind: str, D) -> int:
     return reduce(lambda a, b: a * b // gcd(a, b), sorted({len(Di) for Di in D}), 1)
 
 
+def _integral(W: np.ndarray, scale: int) -> np.ndarray:
+    Wi = np.rint(W * scale)
+    if not np.allclose(Wi, W * scale, atol=1e-9):
+        raise ValueError("W * scale must be integral")
+    return Wi
+
+
 def two_stage(W: np.ndarray, cost: np.ndarray, n: int, budget: float,
               scale: int = 1, time_limit: float = 5.0):
-    """Solve the two-stage MILP. Returns (x or None, SolveInfo).
+    """Min-max rule. Returns (x or None, SolveInfo).
 
     W * scale must be integral; the problem is solved on the scaled weights with
     an integer risk variable, so both stages are exact, and the risk is
@@ -109,9 +144,7 @@ def two_stage(W: np.ndarray, cost: np.ndarray, n: int, budget: float,
     a time limit is reported through the status codes and is not the same as
     proven infeasibility (status 2).
     """
-    Wi = np.rint(W * scale)
-    if not np.allclose(Wi, W * scale, atol=1e-9):
-        raise ValueError("W * scale must be integral")
+    Wi = _integral(W, scale)
     R, m = Wi.shape
     A = np.zeros((R + 2, m + 1))
     A[0, :m] = 1.0
@@ -158,6 +191,32 @@ def two_stage(W: np.ndarray, cost: np.ndarray, n: int, budget: float,
     return x, info
 
 
+def cheapest_within(W: np.ndarray, cost: np.ndarray, n: int, budget: float,
+                    cap: int, scale: int = 1, time_limit: float = 5.0):
+    """Cap rule: cheapest n-subset within the budget with W x <= cap in every
+    scenario. Returns (x or None, SolveInfo); None means that no set within the
+    cap was found (status 2 proves that none exists)."""
+    Wi = _integral(W, scale)
+    R, m = Wi.shape
+    info = SolveInfo(cap=int(cap))
+    A = np.vstack([np.ones(m), cost, Wi])
+    lo = np.concatenate(([float(n), -np.inf], np.full(R, -np.inf)))
+    hi = np.concatenate(([float(n), float(budget)], np.full(R, float(cap) * scale)))
+    start = time.perf_counter()
+    r = milp(cost, constraints=LinearConstraint(A, lo, hi), integrality=np.ones(m),
+             bounds=Bounds(np.zeros(m), np.ones(m)), options={"time_limit": float(time_limit)})
+    info.time1 = time.perf_counter() - start
+    info.status1 = int(r.status)
+    if r.x is None:
+        return None, info
+    x = np.round(r.x).astype(int)
+    if not (int(x.sum()) == n and float(cost @ x) <= budget + 1e-9
+            and float((Wi @ x).max()) <= float(cap) * scale):
+        return None, info
+    info.risk = float((Wi @ x).max()) / scale
+    return x, info
+
+
 def random_selection(rng: np.random.Generator, cost: np.ndarray, n: int,
                      budget: float, max_tries: int = 10_000):
     """B0: uniform n-subsets until one fits the budget. After max_tries the
@@ -176,12 +235,45 @@ def random_selection(rng: np.random.Generator, cost: np.ndarray, n: int,
 
 
 def select(policy: str, g, D, label, cost, n: int, budget: float, G: int,
-           rng: Optional[np.random.Generator] = None, time_limit: float = 5.0):
-    """Run one policy on one observation. Returns (x or None, SolveInfo)."""
-    kind, t = POLICIES[policy]
-    if kind == "random":
+           k: Optional[int] = None, rng: Optional[np.random.Generator] = None,
+           time_limit: float = 5.0, cache: Optional[dict] = None):
+    """Run one policy on one observation. Returns (x or None, SolveInfo).
+
+    cache, if given, must belong to a single observation. It keeps the min-max
+    result per (information model, t), so the min-max policies and the
+    fallbacks of all cap rules with the same model and t solve it only once.
+    """
+    spec = parse_policy(policy)
+    if spec.mode == "random":
         if rng is None:
             raise ValueError("B0 needs a random generator")
         return random_selection(rng, cost, n, budget)
-    W = risk_matrix(kind, t, g, D, label, G)
-    return two_stage(W, cost, n, budget, scale=risk_scale(kind, D), time_limit=time_limit)
+    W = risk_matrix(spec.kind, spec.t, g, D, label, G)
+    scale = risk_scale(spec.kind, D)
+
+    def minmax():
+        key = (spec.kind, spec.t)
+        if cache is not None and key in cache:
+            x_mm, info_mm = cache[key]
+            return x_mm, replace(info_mm, time1=0.0, time2=0.0)
+        x_mm, info_mm = two_stage(W, cost, n, budget, scale=scale, time_limit=time_limit)
+        if cache is not None:
+            cache[key] = (x_mm, info_mm)
+        return x_mm, info_mm
+
+    if spec.mode == "minmax":
+        return minmax()
+    if k is None:
+        raise ValueError("cap rules need k")
+    x, info = cheapest_within(W, cost, n, budget, n - k - spec.s, scale=scale,
+                              time_limit=time_limit)
+    if x is not None:
+        info.claimed = True
+        return x, info
+    info.claimed = False
+    info.fallback = True
+    x, fb = minmax()
+    info.status2 = fb.status1
+    info.time2 = fb.time1 + fb.time2
+    info.risk = fb.risk
+    return x, info
