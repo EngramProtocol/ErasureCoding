@@ -1,0 +1,18 @@
+{
+  "name": "e4",
+  "defaults": {
+    "m": 64, "G": 8, "n": 16, "k": 10,
+    "dist": "skewed", "budget_pct": 100,
+    "amb": 0.50, "full_unknown": 0.0, "wrong": 0.0, "wrong_mode": "random",
+    "policies": ["B0", "B1", "B2", "B3", "B4", "B2t2", "B3t2"],
+    "time_limit": 5.0
+  },
+  "conditions": [
+    {"name": "E4_base", "group": "E4"},
+    {"name": "E4_b80", "group": "E4", "budget_pct": 80},
+    {"name": "E4_m128", "group": "E4", "m": 128},
+    {"name": "E4_G16", "group": "E4", "G": 16},
+    {"name": "E4_rs32", "group": "E4", "n": 32, "k": 20},
+    {"name": "E4_w15c_b80", "group": "E4", "amb": 0.25, "wrong": 0.15, "wrong_mode": "concentrated", "budget_pct": 80}
+  ]
+}
