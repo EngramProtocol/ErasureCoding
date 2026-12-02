@@ -25,7 +25,10 @@ decodable after that failure, as long as every `D[i]` contains the true domain.
 | `configs/` | condition grids (`e1e3.json`, `e4.json` for round 1, `dot2.json` for round 2) |
 | `scripts/score_prereg.py` | scores the criteria of `PREREG.md` on a run directory |
 | `PREREG.md` | pre-registered hypotheses and thresholds for round 2 |
-| `tests/` | checks against exhaustive enumeration on small instances |
+| `ecp/proto/` | prototype of the storage path: zfec coding, Merkle commitments, provider processes, verified retrieval |
+| `scripts/run_proto.py` | round 3 (E5): runs placements through the prototype under crashed, paused and faulty providers |
+| `scripts/summarize_proto.py` | tables for a prototype run |
+| `tests/` | checks against exhaustive enumeration on small instances; prototype tests |
 
 ## Policies
 
@@ -75,3 +78,36 @@ python scripts/run_sim.py --grid configs/dot2.json --seed-set test \
 python scripts/summarize.py results/dot2/test
 python scripts/score_prereg.py results/dot2/test
 ```
+
+## Prototype (round 3, E5)
+
+The prototype checks that the model's prediction holds on a real storage path.
+Every provider of a simulated network runs as its own process on 127.0.0.1
+(64 processes, ports 19100 to 19163 by default) and keeps its fragments on
+disk. An object is encoded with zfec into RS(16,10) fragments and committed
+with a Merkle root; fragment j goes to the j-th selected provider with its
+proof. Retrieval checks each fragment's proof and the provider's index before
+decoding, then checks the payload hash.
+
+Placements come from the same selector and seeds as `run_sim.py`. With
+`"seed_set": "test"` they are the round-2 test placements for the first 5
+networks and 10 sessions, and `--records` compares them with a round-2 run.
+
+| Experiment | What happens |
+|---|---|
+| codec | one 1 MiB payload decoded from all 8008 subsets of 10 out of 16 fragments |
+| outage | every object retrieved with each single domain and each pair of domains crashed (SIGKILL); each outcome is compared with the prediction from the true domains |
+| faults | one crashed domain plus 1 or 2 faulty holders per object (corrupt fragment, wrong index, another fragment served as its own), with and without verification |
+| perf | payloads of 256 KiB, 1 MiB and 4 MiB with no outage, a crashed domain or a paused domain (SIGSTOP), lazy and eager retrieval |
+
+```bash
+pip install -r requirements.txt          # adds zfec
+python -m unittest discover -s tests -v
+python scripts/run_proto.py --config configs/e5.json --out results/dot3/e5 \
+    --records results/dot2/test
+python scripts/summarize_proto.py results/dot3/e5
+```
+
+The run needs no network access beyond 127.0.0.1. If it is interrupted, stop
+leftover providers with `pkill -f ecp.proto.provider`; `--base-port` moves the
+port range if 19100 to 19163 is taken.

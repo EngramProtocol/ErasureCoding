@@ -1,0 +1,43 @@
+{
+  "seed_set": "test",
+  "networks": 5,
+  "sessions": 10,
+  "base_port": 19100,
+  "timeout_s": 1.0,
+  "defaults": {"m": 64, "G": 8, "n": 16, "k": 10, "budget_pct": 100, "amb": 0.0,
+               "full_unknown": 0.0, "wrong": 0.0, "wrong_mode": "random", "time_limit": 5.0},
+  "codec": {"size": 1048576},
+  "outage": {
+    "size": 262144,
+    "t": [1, 2],
+    "conditions": [
+      {"name": "E2_bal_a50", "dist": "balanced", "amb": 0.5,
+       "policies": ["B1.t1s0", "B2.t1s0", "B3.t1s0", "B4.t1s0",
+                    "B1.t2s0", "B2.t2s0", "B3.t2s0", "B4.t2s0"]},
+      {"name": "E2_skw_a50", "dist": "skewed", "amb": 0.5,
+       "policies": ["B1.t1s0", "B2.t1s0", "B3.t1s0", "B4.t1s0", "B3.t1s2",
+                    "B1.t2s0", "B2.t2s0", "B3.t2s0", "B4.t2s0"]},
+      {"name": "E3_skw_w15r", "dist": "skewed", "amb": 0.25, "wrong": 0.15, "wrong_mode": "random",
+       "policies": ["B1.t1s0", "B2.t1s0", "B3.t1s0", "B3.t1s2"]}
+    ]
+  },
+  "faults": {
+    "condition": "E2_skw_a50",
+    "policies": ["B1.t1s0", "B3.t1s0", "B3.t1s2"],
+    "modes": ["corrupt", "wrong_index", "duplicate"],
+    "f": [1, 2],
+    "verify": [true, false]
+  },
+  "perf": {
+    "condition": "E2_skw_a50",
+    "policy": "B3.t1s0",
+    "net": 0,
+    "objects": 20,
+    "domain": 0,
+    "sizes": [262144, 1048576, 4194304],
+    "outages": ["none", "crash", "hang"],
+    "strategies": ["lazy", "eager"],
+    "reps": 3,
+    "warmup": 5
+  }
+}
