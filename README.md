@@ -28,6 +28,7 @@ decodable after that failure, as long as every `D[i]` contains the true domain.
 | `ecp/proto/` | prototype of the storage path: zfec coding, Merkle commitments, provider processes, verified retrieval |
 | `scripts/run_proto.py` | round 3 (E5): runs placements through the prototype under crashed, paused and faulty providers |
 | `scripts/summarize_proto.py` | tables for a prototype run |
+| `scripts/analyze_paper.py` | round 4: paper metrics, cost split, figures and LaTeX tables from a round-2 run |
 | `tests/` | checks against exhaustive enumeration on small instances; prototype tests |
 
 ## Policies
@@ -111,3 +112,28 @@ python scripts/summarize_proto.py results/dot3/e5
 The run needs no network access beyond 127.0.0.1. If it is interrupted, stop
 leftover providers with `pkill -f ecp.proto.provider`; `--base-port` moves the
 port range if 19100 to 19163 is taken.
+
+## Paper analysis (round 4)
+
+`analyze_paper.py` re-reads the round-2 test records; nothing is simulated again.
+Notation follows the paper: r failed domains, s spare fragments, p = n - k.
+
+* Certified objects, objects that fall back to min-max, and unresolved solves
+  are counted separately. Coverage is certified over requested; the violation
+  rate is over certified objects only; correct coverage is certified and
+  protected over requested; the deployed loss evaluates every stored object
+  under the fallback policy. "Lost" means at least one r-domain combination
+  makes the object undecodable; the share of failing combinations is reported
+  next to it.
+* The extra cost of the worst-case rule is split per object into protection
+  (C4 - C0)/C0 and uncertainty (C3 - C4)/C0, on the objects where the worst-case
+  rule and the oracle are both certified with an optimal solve, and only for
+  conditions whose candidate sets contain the true domain.
+* Every interval resamples networks with all their objects and rules
+  (2000 resamples, seed 12345); intervals are per comparison.
+* H3 is also judged at the original 10% threshold. Figure 5 is exploratory.
+
+```bash
+pip install -r requirements.txt          # adds matplotlib
+python scripts/analyze_paper.py results/dot2/test --out results/dot4
+```

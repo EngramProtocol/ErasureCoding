@@ -1,3 +1,4 @@
 numpy>=1.24
 scipy>=1.10
 zfec>=1.5
+matplotlib>=3.7
