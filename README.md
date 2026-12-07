@@ -22,12 +22,13 @@ decodable after that failure, as long as every `D[i]` contains the true domain.
 | `ecp/evaluate.py` | metrics against the true domains |
 | `scripts/run_sim.py` | runs a grid of conditions, one JSON line per (session, policy) |
 | `scripts/summarize.py` | per-policy tables, cap-rule tables and paired differences with bootstrap intervals over networks |
-| `configs/` | condition grids (`e1e3.json`, `e4.json` for round 1, `dot2.json` for round 2) |
+| `configs/` | condition grids (`e1e3.json`, `e4.json` for round 1, `dot2.json` for round 2) and prototype runs (`e5.json`, `e5b.json`) |
 | `scripts/score_prereg.py` | scores the criteria of `PREREG.md` on a run directory |
 | `PREREG.md` | pre-registered hypotheses and thresholds for round 2 |
 | `ecp/proto/` | prototype of the storage path: zfec coding, Merkle commitments, provider processes, verified retrieval |
-| `scripts/run_proto.py` | round 3 (E5): runs placements through the prototype under crashed, paused and faulty providers |
-| `scripts/summarize_proto.py` | tables for a prototype run |
+| `scripts/run_proto.py` | rounds 3 and 5 (E5, E5b): runs placements through the prototype under crashed, paused, wiped and faulty providers |
+| `scripts/summarize_proto.py` | tables for a prototype run (Markdown, and LaTeX for round 5) |
+| `tools/zfec_repeated_numbers.py` | records what zfec does when a share number is repeated |
 | `scripts/analyze_paper.py` | round 4: paper metrics, cost split, figures and LaTeX tables from a round-2 run |
 | `tests/` | checks against exhaustive enumeration on small instances; prototype tests |
 
@@ -112,6 +113,54 @@ python scripts/summarize_proto.py results/dot3/e5
 The run needs no network access beyond 127.0.0.1. If it is interrupted, stop
 leftover providers with `pkill -f ecp.proto.provider`; `--base-port` moves the
 port range if 19100 to 19163 is taken.
+
+## Prototype additions (round 5, E5b)
+
+`configs/e5b.json` reruns part of the prototype with five clients and records
+where the bytes go; the codec and outage parts of round 3 are not repeated.
+The integrity experiment uses the same objects and the same faulty holders as
+the round-3 faults experiment.
+
+| Client | Check |
+|---|---|
+| `none` | no proof and no payload hash; fragments are taken at the index the manifest gives their holder, and the first decode is returned |
+| `none_label` | as `none`, but fragments are taken at the index the provider announces (the client without checks of round 3) |
+| `hash` | no proof; the payload is compared with the hash in the manifest, and after a mismatch the client decodes other k-subsets as more fragments arrive (at most C(n,k) decodes) |
+| `merkle` | the proof must verify at the index the provider announces, and that index must be the one the manifest gives the provider; then the payload hash |
+| `merkle_flex` | as `merkle`, but a valid fragment of another index is used for that index (`"foreign": "accept"`) |
+
+A client without proofs has to take the index of a fragment from somewhere.
+Taking it from the manifest makes a `duplicate` holder mislead it; taking the
+one the provider announces makes a `wrong_index` holder mislead it instead.
+Both are run. `"verify": false` in a round-3 configuration still selects the
+announced index, so `configs/e5.json` keeps the behaviour of round 3.
+
+| Experiment | What happens |
+|---|---|
+| integrity | one crashed domain plus 1 or 2 faulty holders per object (corrupt, wrong_index, duplicate) for B1 (1,0), B3 (1,0) and B3 (1,2); every scenario is retrieved by the five clients |
+| perf | as in round 3, with byte counters on the client and on the providers for every group of retrievals |
+| latency | 1 MiB objects of the same three placements over emulated wide-area links: each provider waits the round-trip time of its true domain (10 to 160 ms, plus or minus 5 ms) before answering and sends at most 50 Mbit/s; no outage, a crashed domain or a hung domain; lazy and eager reads |
+| persistence | for each domain: crash, restart (fragments kept on disk), wipe (fragments deleted), crash and restart again, then upload the wiped fragments again |
+
+New outputs: `groups.jsonl` (bytes read by the client against bytes the live
+providers handed to their sockets, per group), the machine and library builds
+in `run_meta.json`, the manifest digest and padding of every object, and
+`tables_proto.tex` from the summary script.
+
+```bash
+python scripts/run_proto.py --config configs/e5b.json --out results/dot5/e5b \
+    --records results/dot2/test
+python scripts/summarize_proto.py results/dot5/e5b
+python tools/zfec_repeated_numbers.py    # what zfec does with a repeated share number
+```
+
+The emulation delays each fragment response at the provider; connection
+set-up is not delayed, the client's own link is not limited, and all
+processes share one machine. The latency numbers compare read schedules and
+placements under the same conditions; they are not the latency of a deployed
+system. `codec.decode` refuses repeated or out-of-range share numbers because
+zfec documents only distinct shares as input; the tool records what zfec does
+otherwise.
 
 ## Paper analysis (round 4)
 

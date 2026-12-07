@@ -1,0 +1,66 @@
+{
+  "seed_set": "test",
+  "networks": 5,
+  "sessions": 10,
+  "base_port": 19100,
+  "timeout_s": 1.0,
+  "defaults": {"m": 64, "G": 8, "n": 16, "k": 10, "budget_pct": 100, "amb": 0.0,
+               "full_unknown": 0.0, "wrong": 0.0, "wrong_mode": "random", "time_limit": 5.0},
+  "conditions": [
+    {"name": "E2_skw_a50", "dist": "skewed", "amb": 0.5,
+     "policies": ["B1.t1s0", "B2.t1s0", "B3.t1s0", "B4.t1s0", "B3.t1s2",
+                  "B1.t2s0", "B2.t2s0", "B3.t2s0", "B4.t2s0"]}
+  ],
+  "integrity": {
+    "condition": "E2_skw_a50",
+    "policies": ["B1.t1s0", "B3.t1s0", "B3.t1s2"],
+    "size": 262144,
+    "modes": ["corrupt", "wrong_index", "duplicate"],
+    "f": [1, 2],
+    "clients": [
+      {"name": "none", "check": "none"},
+      {"name": "none_label", "check": "none", "index": "announced"},
+      {"name": "hash", "check": "hash"},
+      {"name": "merkle", "check": "merkle"},
+      {"name": "merkle_flex", "check": "merkle", "foreign": "accept"}
+    ]
+  },
+  "perf": {
+    "condition": "E2_skw_a50",
+    "policy": "B3.t1s0",
+    "net": 0,
+    "objects": 20,
+    "domain": 0,
+    "sizes": [262144, 1048576, 4194304],
+    "outages": ["none", "crash", "hang"],
+    "strategies": ["lazy", "eager"],
+    "reps": 3,
+    "warmup": 5,
+    "settle_s": 0.3
+  },
+  "latency": {
+    "condition": "E2_skw_a50",
+    "policies": ["B1.t1s0", "B3.t1s0", "B3.t1s2"],
+    "net": 0,
+    "objects": 20,
+    "size": 1048576,
+    "rtt_ms_by_domain": [40, 10, 20, 30, 60, 80, 120, 160],
+    "jitter_ms": 5,
+    "rate_mbps": 50,
+    "timeout_s": 2.0,
+    "outages": ["none", "crash", "hang"],
+    "domain": 0,
+    "strategies": ["lazy", "eager"],
+    "reps": 2,
+    "warmup": 3,
+    "settle_s": 0.3
+  },
+  "persistence": {
+    "condition": "E2_skw_a50",
+    "policies": ["B1.t1s0", "B3.t1s0", "B3.t1s2"],
+    "net": 0,
+    "sessions": 10,
+    "size": 262144,
+    "domains": [0, 1, 2, 3, 4, 5, 6, 7]
+  }
+}
