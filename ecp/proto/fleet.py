@@ -4,7 +4,8 @@ Provider i listens on 127.0.0.1:(base_port + i) and keeps its fragments in
 <data_root>/p<i>. crash() kills processes with SIGKILL and restart() starts them
 again on the same port and directory, so stored fragments survive. pause() and
 resume() send SIGSTOP and SIGCONT: a paused provider still accepts connections
-but never answers, like a hung machine.
+but never answers, like a hung machine. Network emulation set with set_net()
+is applied again after a restart; behaviour maps and counters are not.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class Fleet:
         self.ready_timeout = ready_timeout
         self.procs = {}
         self.paused = set()
+        self.net = {}
 
     def port(self, i: int) -> int:
         return self.base_port + i
@@ -127,6 +129,34 @@ class Fleet:
         for i in (range(self.m) if ids is None else ids):
             self.post_json(i, "/clear", {})
 
+    def wipe(self, ids) -> None:
+        """Delete the providers' fragments while they keep running (permanent loss)."""
+        self.clear(list(ids))
+
+    def set_net(self, i: int, delay_ms: float = 0.0, jitter_ms: float = 0.0, rate_bps: float = 0.0) -> None:
+        """Delay (+- jitter) before each fragment response and a send rate limit (0 = none)."""
+        spec = {"delay_ms": float(delay_ms), "jitter_ms": float(jitter_ms), "rate_bps": float(rate_bps)}
+        self.post_json(i, "/net", spec)
+        if any(spec.values()):
+            self.net[i] = spec
+        else:
+            self.net.pop(i, None)
+
+    def reset_stats(self, ids=None) -> None:
+        for i in (range(self.m) if ids is None else ids):
+            self.post_json(i, "/stats/reset", {})
+
+    def stats(self, ids=None) -> dict:
+        """Sum of the providers' counters (fragment responses only)."""
+        total = {}
+        for i in (range(self.m) if ids is None else ids):
+            status, body = self.request(i, "GET", "/stats")
+            if status != 200:
+                raise RuntimeError(f"provider {i} answered {status} to /stats")
+            for key, value in json.loads(body).items():
+                total[key] = total.get(key, 0) + value
+        return total
+
     def crash(self, ids) -> None:
         ids = list(ids)
         for i in ids:
@@ -142,6 +172,9 @@ class Fleet:
                 raise RuntimeError(f"provider {i} is still running")
             self._spawn(i)
         self._wait_ready(ids)
+        for i in ids:
+            if i in self.net:
+                self.post_json(i, "/net", self.net[i])
 
     def pause(self, ids) -> None:
         for i in ids:

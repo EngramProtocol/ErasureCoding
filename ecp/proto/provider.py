@@ -9,6 +9,12 @@ Endpoints
   GET  /frag/<obj>    200 with the fragment and headers X-Index, X-Proof; 404 if absent
   POST /mode          JSON {"default": mode, "objects": {obj: mode}}; replaces the behaviour map
   POST /clear         delete every stored fragment and reset the behaviour map
+  POST /net           JSON {"delay_ms": d, "jitter_ms": j, "rate_bps": b}: before answering a
+                      fragment request wait d +- j ms, then send at most b bytes per second
+                      (0 = no limit); emulates a wide-area link on one machine
+  GET  /stats         JSON counters: fragment requests, bytes handed to the socket for all
+                      responses (status line, headers with proofs, bodies), failed writes
+  POST /stats/reset   zero the counters
 
 Behaviour when serving GET /frag/<obj>:
   honest       the stored fragment
@@ -16,7 +22,8 @@ Behaviour when serving GET /frag/<obj>:
   wrong_index  the stored fragment and its proof, announced under the next index
   duplicate    the decoy: a valid fragment of another index, with its own proof
   missing      404, as if the fragment had been lost
-Fragments survive a restart; the behaviour map lives in memory and does not.
+Fragments survive a restart; the behaviour map, network settings and counters
+live in memory and do not.
 """
 
 from __future__ import annotations
@@ -24,10 +31,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -37,6 +46,7 @@ OBJ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 PROOF_RE = re.compile(r"^(?:[0-9a-f]{64})*$")
 MAX_BODY = 64 << 20
 MAX_CONTROL = 4 << 20
+PACE_CHUNK = 16 << 10
 
 
 class ProviderServer(ThreadingHTTPServer):
@@ -51,7 +61,15 @@ class ProviderServer(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.default_mode = "honest"
         self.modes = {}
+        self.net = {"delay_ms": 0.0, "jitter_ms": 0.0, "rate_bps": 0.0}
+        self.stats = {"get_requests": 0, "bytes_out": 0, "bytes_attempted": 0, "write_errors": 0}
+        self.rand = random.Random(os.getpid())
         super().__init__(addr, Handler)
+
+    def count(self, **delta) -> None:
+        with self.lock:
+            for key, value in delta.items():
+                self.stats[key] += value
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], OSError):   # the client went away
@@ -59,22 +77,58 @@ class ProviderServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+class _CountingWriter:
+    """Counts the bytes a fragment response hands to its socket."""
+
+    def __init__(self, raw, handler):
+        self._raw, self._handler = raw, handler
+
+    def write(self, data):
+        server = self._handler.server
+        counting = self._handler.counting
+        if counting:
+            server.count(bytes_attempted=len(data))
+        try:
+            written = self._raw.write(data)
+        except OSError:
+            if counting:
+                server.count(write_errors=1)
+            raise
+        if counting:
+            server.count(bytes_out=len(data) if written is None else written)
+        return written
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ecp-provider/1"
     protocol_version = "HTTP/1.0"   # one request per connection
     timeout = 30
 
+    def setup(self):
+        super().setup()
+        self.counting = False      # set for fragment responses only
+        self.wfile = _CountingWriter(self.wfile, self)
+
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code: int, body: bytes = b"", headers=None) -> None:
+    def _send(self, code: int, body: bytes = b"", headers=None, paced: bool = False) -> None:
+        rate = self.server.net["rate_bps"] if paced else 0.0
         try:
             self.send_response(code)
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            if body:
+            if body and rate > 0:
+                for i in range(0, len(body), PACE_CHUNK):
+                    piece = body[i:i + PACE_CHUNK]
+                    self.wfile.write(piece)
+                    time.sleep(len(piece) / rate)
+            elif body:
                 self.wfile.write(body)
         except OSError:
             pass
@@ -92,12 +146,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self._send(200, f"ok {os.getpid()}".encode())
+        if self.path == "/stats":
+            with self.server.lock:
+                stats = dict(self.server.stats)
+            return self._send(200, json.dumps(stats).encode(), {"Content-Type": "application/json"})
         target = self._target()
         if target is None or target[0] != "frag":
             return self._send(404)
         obj = target[1]
         with self.server.lock:
             mode = self.server.modes.get(obj, self.server.default_mode)
+            net = dict(self.server.net)
+            jitter = self.server.rand.uniform(-1.0, 1.0) * net["jitter_ms"]
+        self.server.count(get_requests=1)
+        self.counting = True
+        if net["delay_ms"] > 0 or jitter > 0:
+            time.sleep(max(0.0, net["delay_ms"] + jitter) / 1e3)
         if mode == "missing":
             return self._send(404)
         data_file, meta_file = self._files("decoy" if mode == "duplicate" else "frag", obj)
@@ -114,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
         elif mode == "wrong_index":
             index = (index + 1) % int(meta["n"])
         self._send(200, data, {"Content-Type": "application/octet-stream",
-                               "X-Index": str(index), "X-Proof": meta["proof"]})
+                               "X-Index": str(index), "X-Proof": meta["proof"]}, paced=True)
 
     def do_PUT(self):
         target = self._target()
@@ -162,6 +226,21 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.default_mode = default
                 self.server.modes = objects
+            return self._send(200, b"ok")
+        if self.path == "/net":
+            try:
+                spec = json.loads(body or b"{}")
+                net = {key: float(spec.get(key, 0.0)) for key in ("delay_ms", "jitter_ms", "rate_bps")}
+            except (ValueError, AttributeError, TypeError):
+                return self._send(400)
+            if min(net.values()) < 0:
+                return self._send(400)
+            with self.server.lock:
+                self.server.net = net
+            return self._send(200, b"ok")
+        if self.path == "/stats/reset":
+            with self.server.lock:
+                self.server.stats = {key: 0 for key in self.server.stats}
             return self._send(200, b"ok")
         if self.path == "/clear":
             with self.server.lock:
