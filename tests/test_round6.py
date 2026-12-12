@@ -290,6 +290,18 @@ class TestAnalysisRound6(unittest.TestCase):
                             {0: 1, 1: 1, 2: 1, 3: 1}, {0: 4, 1: 4, 2: 4, 3: 4})
         self.assertAlmostEqual(r[0], 0.25)
 
+    def test_acceptance_rows_use_the_true_domain_loss(self):
+        rec = lambda claimed_, loss1, viol1: {"claimed": claimed_, "loss1": loss1, "loss2": 0, "n": 16, "k": 10,
+                                              "viol1": viol1, "cost": 21.0, "cheap_n": 20.0}
+        # the B1 placement loses 7 > 6 fragments when one true domain fails, but its own
+        # worst case over the candidate sets does not certify it, so viol1 is False
+        R = {"c": {(0, 0): {"B1.t1s0": rec(True, 7, False)}, (0, 1): {"B1.t1s0": rec(True, 6, False)},
+                   (0, 2): {"B1.t1s0": rec(False, 9, False)}}}
+        row = [r for r in a6.acceptance_rows(R) if r["rule"] == "B1.t1s0"][0]
+        self.assertAlmostEqual(row["claimed"], 2 / 3)
+        self.assertAlmostEqual(row["broke"], 0.5)
+        self.assertAlmostEqual(row["cost"], 5.0)
+
     def test_short_domain_probability_by_enumeration(self):
         sizes = [3, 3, 2]
         dom = np.repeat(np.arange(3), sizes)

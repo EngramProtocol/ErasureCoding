@@ -474,6 +474,27 @@ def misdescription_table(R: dict, F: dict) -> list:
     return rows
 
 
+def acceptance_rows(R: dict) -> list:
+    """B1, B2 and B3 with s = 0 in the conditions that run B1: share claimed, share of
+    claimed placements whose true-domain loss exceeds n - k - s in some scenario of t
+    domains (the promise is broken), and mean extra cost of the claimed placements."""
+    rows = []
+    for c in R:
+        if not any("B1.t1s0" in pol for pol in R[c].values()):
+            continue
+        for p in ("B1.t1s0", "B2.t1s0", "B3.t1s0", "B1.t2s0", "B2.t2s0", "B3.t2s0"):
+            recs = [pol[p] for pol in R[c].values() if p in pol]
+            if not recs:
+                continue
+            cl = [r for r in recs if claimed(r)]
+            t, s = int(p[4]), int(p[6])
+            rows.append({"cond": c, "rule": p, "claimed": len(cl) / len(recs),
+                         "broke": (sum(r[f"loss{t}"] > r["n"] - r["k"] - s for r in cl) / len(cl)) if cl else None,
+                         "cost": float(np.mean([100 * (r["cost"] - r["cheap_n"]) / r["cheap_n"] for r in cl]))
+                         if cl else None})
+    return rows
+
+
 # --------------------------------------------------------------- scale
 
 def scale_table(directory: Path) -> list:
@@ -538,19 +559,15 @@ def write_report(out: Path, run_meta, K, H, cells, scale_rows, R, mis_rows=()):
         L.append(f"| {r['cond']} | {r['t']} | {fmt(r.get('amb_cheap'))} | {fmt(r.get('expor_cheap'))} | "
                  f"{fmt(r.get('Lobsr_cheap'))} | {fmt(r.get('Ltruer_cheap'))} | {fmt(r.get('amb_kept'))} | "
                  f"{fmt(r.get('outside_b4'))} | {fmt(r.get('outside_b3'))} |")
-    acc = [(c, p) for c in R for p in ("B1.t1s0", "B2.t1s0", "B1.t2s0", "B2.t2s0")
-           if any(p in pol for pol in R[c].values())]
+    acc = acceptance_rows(R)
     if acc:
-        L += ["", "## Acceptance rules B1 and B2 (s = 0)", "",
-              "| cond | rule | claimed | violated among claimed | mean cost of claimed (points of C0) |",
+        L += ["", "## Acceptance rules B1 and B2 against B3 (s = 0)", "",
+              "A claimed placement breaks its promise when the true domains make it lose more than",
+              "n - k - s fragments in some scenario of t domains (here s = 0, so it loses data).", "",
+              "| cond | rule | claimed | broke the promise, among claimed | mean extra cost of claimed (points of C0) |",
               "|---|---|---|---|---|"]
-        for c, p in acc:
-            recs = [pol[p] for pol in R[c].values() if p in pol]
-            cl = [r for r in recs if claimed(r)]
-            t = int(p[4])
-            viol = (sum(bool(r.get(f"viol{t}")) for r in cl) / len(cl)) if cl else None
-            cost = float(np.mean([100 * (r["cost"] - r["cheap_n"]) / r["cheap_n"] for r in cl])) if cl else None
-            L.append(f"| {c} | {p} | {fmt(len(cl) / len(recs), 3)} | {fmt(viol, 3)} | {fmt(cost)} |")
+        for a in acc:
+            L.append(f"| {a['cond']} | {a['rule']} | {fmt(a['claimed'], 3)} | {fmt(a['broke'], 3)} | {fmt(a['cost'])} |")
     if mis_rows:
         L += ["", "## Misdescription: candidate sets that list the largest domain (exploratory)", "",
               "| cond | where | misdescribed per object | misdescribed listing the largest domain | "
