@@ -22,7 +22,7 @@ decodable after that failure, as long as every `D[i]` contains the true domain.
 | `ecp/evaluate.py` | metrics against the true domains |
 | `scripts/run_sim.py` | runs a grid of conditions, one JSON line per (session, policy) |
 | `scripts/summarize.py` | per-policy tables, cap-rule tables and paired differences with bootstrap intervals over networks |
-| `configs/` | condition grids (`e1e3.json`, `e4.json` for round 1, `dot2.json` for round 2) and prototype runs (`e5.json`, `e5b.json`) |
+| `configs/` | condition grids (`e1e3.json`, `e4.json` for round 1, `dot2.json` for round 2, `dot6.json` and `dot6_scale.json` for round 6) and prototype runs (`e5.json`, `e5b.json`) |
 | `scripts/score_prereg.py` | scores the criteria of `PREREG.md` on a run directory |
 | `PREREG.md` | pre-registered hypotheses and thresholds for round 2 |
 | `ecp/proto/` | prototype of the storage path: zfec coding, Merkle commitments, provider processes, verified retrieval |
@@ -30,6 +30,9 @@ decodable after that failure, as long as every `D[i]` contains the true domain.
 | `scripts/summarize_proto.py` | tables for a prototype run (Markdown, and LaTeX for round 5) |
 | `tools/zfec_repeated_numbers.py` | records what zfec does when a share number is repeated |
 | `scripts/analyze_paper.py` | round 4: paper metrics, cost split, figures and LaTeX tables from a round-2 run |
+| `scripts/analyze_round6.py` | round 6: correctness checks, scored hypotheses and tables of `PREREG_round6.md` |
+| `PREREG_round6.md` | pre-registered hypotheses and thresholds for round 6 |
+| `tools/explore_round2/` | exploratory re-analysis of the round-2 test set (note of 12 December 2026) |
 | `tests/` | checks against exhaustive enumeration on small instances; prototype tests |
 
 ## Policies
@@ -58,8 +61,9 @@ it stays decodable when up to s selected providers are misdescribed.
 
 ## Seeds
 
-Development and test seeds do not overlap (`--seed-set dev` or `--seed-set test`).
-Test seeds are reserved for the pre-registered runs.
+Development, test and round-6 seeds do not overlap (`--seed-set dev`, `test` or `r6`,
+bases 1000, 2000 and 3000). Test seeds were reserved for the round-2 runs and r6
+seeds for the round-6 runs.
 
 ## Usage
 
@@ -185,4 +189,36 @@ Notation follows the paper: r failed domains, s spare fragments, p = n - k.
 ```bash
 pip install -r requirements.txt          # adds matplotlib
 python scripts/analyze_paper.py results/dot2/test --out results/dot4
+```
+
+## Round 6: value of failure-domain information
+
+Round 6 tests the propositions and hypotheses of `PREREG_round6.md` on new seeds
+(`--seed-set r6`).
+
+* `observe_nested` (in `ecp/generator.py`) draws all its random numbers before the
+  ambiguity level is applied. A higher level therefore only adds candidates, and the
+  uniform and dominant distractor structures share the ambiguous providers and their
+  set sizes. Conditions with the same network type see the same objects.
+* `make_network(..., cost_model="big_cheap")` halves the costs of the largest
+  domain from the same random draws.
+* `run_sim.py` writes `<condition>.objects.jsonl.gz` with features of each object
+  computed before any optimisation. These are the exposure and the worst-case counts
+  of the cheapest set (random tie-breaking), under the candidate sets and under the
+  true domains.
+* When a cap rule finds no set within the budget, `run_sim.py` solves the same cap
+  problem without the budget. This separates structural limits (`free_status` 2)
+  from budget limits.
+* `evaluate` adds `wrong_big`, `amb_selected`, `expo1`, `expo2`, `big_listed` and
+  `wrong_big_listed`. Records also carry `outside_cheap`: the providers taken outside
+  the cheapest set, with ties resolved in the placement's favour.
+
+```bash
+# after the tag ec-prereg-r6
+python scripts/run_sim.py --grid configs/dot6.json --seed-set r6 \
+    --networks 20 --sessions 50 --workers 6 --out results/dot6/main
+python scripts/run_sim.py --grid configs/dot6_scale.json --seed-set r6 \
+    --workers 6 --out results/dot6/scale
+python scripts/analyze_round6.py --main results/dot6/main --scale results/dot6/scale \
+    --out results/dot6/analysis
 ```

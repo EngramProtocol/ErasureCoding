@@ -1,0 +1,60 @@
+{
+  "name": "dot6",
+  "defaults": {
+    "m": 64, "G": 8, "n": 16, "k": 10,
+    "dist": "balanced", "budget_pct": 100,
+    "amb": 0.0, "full_unknown": 0.0, "wrong": 0.0, "wrong_mode": "random",
+    "generator": "nested", "structure": "uniform", "order": "random", "cost_model": "uniform",
+    "free_resolve": true, "features": true,
+    "policies": [
+      "B0",
+      {"rules": ["B3"], "t": [1, 2], "s": [0, 1, 2]},
+      "B4.t1s0", "B4.t2s0"
+    ],
+    "time_limit": 5.0
+  },
+  "conditions": [
+    {"name": "A_bal_00", "group": "A", "dist": "balanced", "amb": 0.0},
+    {"name": "A_bal_25u", "group": "A", "dist": "balanced", "amb": 0.25,
+     "policies": ["B0", {"rules": ["B3"], "t": [1, 2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0",
+                  {"rules": ["B1", "B2"], "t": [1, 2], "s": [0]}]},
+    {"name": "A_bal_37u", "group": "A", "dist": "balanced", "amb": 0.375},
+    {"name": "A_bal_50u", "group": "A", "dist": "balanced", "amb": 0.50,
+     "policies": ["B0", {"rules": ["B3"], "t": [1, 2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0",
+                  {"rules": ["B1", "B2"], "t": [1, 2], "s": [0]}]},
+    {"name": "A_bal_75u", "group": "A", "dist": "balanced", "amb": 0.75},
+    {"name": "A_bal_25d", "group": "A", "dist": "balanced", "amb": 0.25, "structure": "dominant"},
+    {"name": "A_bal_50d", "group": "A", "dist": "balanced", "amb": 0.50, "structure": "dominant"},
+
+    {"name": "A_skw_00", "group": "A", "dist": "skewed", "amb": 0.0},
+    {"name": "A_skw_25u", "group": "A", "dist": "skewed", "amb": 0.25,
+     "policies": ["B0", {"rules": ["B3"], "t": [1, 2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0",
+                  {"rules": ["B1", "B2"], "t": [1, 2], "s": [0]}]},
+    {"name": "A_skw_37u", "group": "A", "dist": "skewed", "amb": 0.375},
+    {"name": "A_skw_50u", "group": "A", "dist": "skewed", "amb": 0.50,
+     "policies": ["B0", {"rules": ["B3"], "t": [1, 2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0",
+                  {"rules": ["B1", "B2"], "t": [1, 2], "s": [0]}]},
+    {"name": "A_skw_75u", "group": "A", "dist": "skewed", "amb": 0.75},
+    {"name": "A_skw_25d", "group": "A", "dist": "skewed", "amb": 0.25, "structure": "dominant"},
+    {"name": "A_skw_50d", "group": "A", "dist": "skewed", "amb": 0.50, "structure": "dominant"},
+
+    {"name": "B_bal_rs8", "group": "B", "dist": "balanced", "amb": 0.50, "k": 8},
+    {"name": "B_skw_rs8", "group": "B", "dist": "skewed", "amb": 0.50, "k": 8},
+    {"name": "B_bal_rs12", "group": "B", "dist": "balanced", "amb": 0.50, "k": 12},
+    {"name": "B_skw_rs12", "group": "B", "dist": "skewed", "amb": 0.50, "k": 12},
+    {"name": "B_bal_G16", "group": "B", "dist": "balanced", "amb": 0.50, "G": 16},
+    {"name": "B_skw_G16", "group": "B", "dist": "skewed", "amb": 0.50, "G": 16},
+    {"name": "B_skw_bigcheap", "group": "B", "dist": "skewed", "amb": 0.50, "cost_model": "big_cheap"},
+    {"name": "B_bal_cheapamb", "group": "B", "dist": "balanced", "amb": 0.50, "order": "cheap_first"},
+    {"name": "B_skw_cheapamb", "group": "B", "dist": "skewed", "amb": 0.50, "order": "cheap_first"},
+
+    {"name": "D_skw_w15r", "group": "D", "dist": "skewed", "generator": "v1", "amb": 0.25,
+     "wrong": 0.15, "wrong_mode": "random",
+     "policies": ["B0", {"rules": ["B3"], "t": [1], "s": [0, 1, 2, 3, 4]},
+                  {"rules": ["B3"], "t": [2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0"]},
+    {"name": "D_skw_w15c", "group": "D", "dist": "skewed", "generator": "v1", "amb": 0.25,
+     "wrong": 0.15, "wrong_mode": "concentrated",
+     "policies": ["B0", {"rules": ["B3"], "t": [1], "s": [0, 1, 2, 3, 4]},
+                  {"rules": ["B3"], "t": [2], "s": [0, 1, 2]}, "B4.t1s0", "B4.t2s0"]}
+  ]
+}

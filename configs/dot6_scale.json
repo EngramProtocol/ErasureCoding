@@ -1,0 +1,21 @@
+{
+  "name": "dot6_scale",
+  "defaults": {
+    "m": 256, "G": 16, "n": 16, "k": 10,
+    "dist": "skewed", "budget_pct": 100,
+    "amb": 0.50, "full_unknown": 0.0, "wrong": 0.0, "wrong_mode": "random",
+    "generator": "nested", "structure": "uniform", "order": "random", "cost_model": "uniform",
+    "free_resolve": true, "features": false,
+    "networks": 5, "sessions": 20,
+    "policies": ["B3.t1s0", "B3.t2s0", "B4.t1s0", "B4.t2s0"],
+    "time_limit": 5.0
+  },
+  "conditions": [
+    {"name": "S_m256_G16", "group": "S", "m": 256, "G": 16},
+    {"name": "S_m512_G16", "group": "S", "m": 512, "G": 16},
+    {"name": "S_m512_G32", "group": "S", "m": 512, "G": 32},
+    {"name": "S_m1024_G32", "group": "S", "m": 1024, "G": 32},
+    {"name": "S_m1024_G64", "group": "S", "m": 1024, "G": 64},
+    {"name": "S_m256_G64", "group": "S", "m": 256, "G": 64}
+  ]
+}
