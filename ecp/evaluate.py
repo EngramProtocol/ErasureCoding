@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .model import certified, membership, one_hot, worst_loss
+from .model import certified, exposure, membership, one_hot, worst_loss
 
 
 def evaluate(x: np.ndarray, g: np.ndarray, D, cost: np.ndarray,
@@ -32,6 +32,8 @@ def evaluate(x: np.ndarray, g: np.ndarray, D, cost: np.ndarray,
     L2 = worst_loss(obs_sel, 2)
     cert1 = certified(L1, n, k)
     cert2 = certified(L2, n, k)
+    big = int(np.bincount(np.asarray(g, dtype=int), minlength=G).argmax())
+    sizes = [len(D[i]) for i in S]
 
     return {
         "valid": valid,
@@ -51,4 +53,12 @@ def evaluate(x: np.ndarray, g: np.ndarray, D, cost: np.ndarray,
         "viol1": bool(cert1 and loss1 > tol), # certificate issued but violated by the true domains
         "viol2": bool(cert2 and loss2 > tol),
         "wrong_selected": int(sum(1 for i in S if int(g[i]) not in D[i])),
+        # misdescribed selected providers whose true domain is the largest domain
+        "wrong_big": int(sum(1 for i in S if int(g[i]) not in D[i] and int(g[i]) == big)),
+        "amb_selected": int(sum(1 for d in sizes if d > 1)),   # selected providers with |D[i]| > 1
+        # selected providers whose candidate set lists the largest domain, all and misdescribed only
+        "big_listed": int(sum(1 for i in S if big in D[i])),
+        "wrong_big_listed": int(sum(1 for i in S if big in D[i] and int(g[i]) not in D[i])),
+        "expo1": float(sum(exposure(d, G, 1) for d in sizes)),  # averaging bound, one domain
+        "expo2": float(sum(exposure(d, G, 2) for d in sizes)) if G >= 2 else None,
     }

@@ -22,6 +22,7 @@ function gives the realised loss.
 
 from __future__ import annotations
 
+import math
 from itertools import combinations
 
 import numpy as np
@@ -65,6 +66,15 @@ def worst_loss(M_sel: np.ndarray, t: int) -> int:
     for T in scenarios(X.shape[1], t):
         best = max(best, int(X[:, list(T)].any(axis=1).sum()))
     return best
+
+
+def exposure(d: int, G: int, t: int) -> float:
+    """Share of the t-subsets of G domains that meet a candidate set of size d,
+    1 - C(G - d, t) / C(G, t). Averaging the scenario counts over all t-subsets
+    gives worst_loss(S, t) >= sum of exposure(|D[i]|) over S."""
+    if not 1 <= t <= G or not 0 <= d <= G:
+        raise ValueError("need 1 <= t <= G and 0 <= d <= G")
+    return 1.0 - math.comb(G - d, t) / math.comb(G, t)
 
 
 def certified(worst: int, n: int, k: int) -> bool:

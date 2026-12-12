@@ -7,10 +7,24 @@ observation (paired design), evaluates the selections against the true
 domains and writes one JSON line per (session, policy).
 
 Output directory:
-  <condition>.jsonl.gz  records ordered by (network, session, policy); gzip
-                        without timestamp, so equal content gives equal bytes
-  run_meta.json         arguments, grid, library versions, git commit, timing
-  manifest.sha256       checksums in `sha256sum -c` format
+  <condition>.jsonl.gz          records ordered by (network, session, policy); gzip
+                                without timestamp, so equal content gives equal bytes
+  <condition>.objects.jsonl.gz  one line per object with features computed before
+                                any optimisation (only for conditions with "features")
+  run_meta.json                 arguments, grid, library versions, git commit, timing
+  manifest.sha256               checksums in `sha256sum -c` format
+
+Optional condition keys (round 6), with their defaults:
+  generator     "v1"       observation channel of rounds 1 to 5; "nested" uses
+                           ecp.generator.observe_nested (ambiguity levels nest)
+  structure     "uniform"  nested generator: "uniform" or "dominant" distractors
+  order         "random"   nested generator: "random" or "cheap_first"
+  cost_model    "uniform"  "uniform" or "big_cheap" (see ecp.generator.make_network)
+  networks, sessions       override --networks and --sessions for this condition
+  free_resolve  false      when a cap rule finds no set within the budget, solve the
+                           same cap problem without the budget: status 2 proves a
+                           structural limit, an optimum above B a budget limit
+  features      false      write <condition>.objects.jsonl.gz
 """
 
 from __future__ import annotations
@@ -19,6 +33,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -34,13 +49,19 @@ import numpy as np  # noqa: E402
 import scipy  # noqa: E402
 
 from ecp.evaluate import evaluate  # noqa: E402
-from ecp.generator import budget, make_network, observe  # noqa: E402
-from ecp.policies import parse_policy, select  # noqa: E402
+from ecp.generator import (COST_MODELS, ORDERS, STRUCTURES, budget, make_network,  # noqa: E402
+                           observe, observe_nested)
+from ecp.model import exposure, membership, one_hot, scenarios  # noqa: E402
+from ecp.policies import cheapest_within, parse_policy, risk_matrix, risk_scale, select  # noqa: E402
 
-SEED_BASE = {"dev": 1000, "test": 2000}   # development and test seeds never overlap
+SEED_BASE = {"dev": 1000, "test": 2000, "r6": 3000}   # seed sets never overlap
 DIST_CODE = {"balanced": 0, "skewed": 1}
 COND_KEYS = ("m", "G", "n", "k", "dist", "budget_pct", "amb", "full_unknown",
              "wrong", "wrong_mode", "policies", "time_limit")
+OPTIONAL = {"generator": "v1", "structure": "uniform", "order": "random",
+            "cost_model": "uniform", "networks": None, "sessions": None,
+            "free_resolve": False, "features": False}
+FEATURE_DRAWS = 32   # random tie-breaks of the cheapest set per object
 
 
 def expand_policies(spec) -> list:
@@ -63,11 +84,23 @@ def load_grid(path: str) -> list:
     defaults = grid.get("defaults", {})
     conds = []
     for c in grid["conditions"]:
-        cond = dict(defaults)
+        cond = dict(OPTIONAL)
+        cond.update(defaults)
         cond.update(c)
         missing = [key for key in COND_KEYS if key not in cond]
         if missing:
             raise ValueError(f"condition {c.get('name')} misses {missing}")
+        if cond["generator"] not in ("v1", "nested"):
+            raise ValueError(f"condition {cond['name']}: unknown generator {cond['generator']!r}")
+        if cond["structure"] not in STRUCTURES or cond["order"] not in ORDERS:
+            raise ValueError(f"condition {cond['name']}: unknown structure or order")
+        if cond["cost_model"] not in COST_MODELS:
+            raise ValueError(f"condition {cond['name']}: unknown cost model {cond['cost_model']!r}")
+        if cond["generator"] == "nested" and (float(cond["full_unknown"]) or float(cond["wrong"])):
+            raise ValueError(f"condition {cond['name']}: the nested generator has no unknown "
+                             "or misdescribed providers")
+        if cond["generator"] == "v1" and (cond["structure"] != "uniform" or cond["order"] != "random"):
+            raise ValueError(f"condition {cond['name']}: structure and order need the nested generator")
         cond["policies"] = expand_policies(cond["policies"])
         for p in cond["policies"]:
             parse_policy(p)
@@ -80,20 +113,86 @@ def load_grid(path: str) -> list:
     return conds
 
 
+def cheapest_draws(cost: np.ndarray, n: int, rng: np.random.Generator, draws: int) -> np.ndarray:
+    """`draws` sets of the n cheapest providers, ties at the threshold cost broken uniformly."""
+    order = np.argsort(cost, kind="stable")
+    thr = cost[order[n - 1]]
+    below = np.flatnonzero(cost < thr)
+    tied = np.flatnonzero(cost == thr)
+    out = np.empty((draws, n), dtype=int)
+    for d in range(draws):
+        out[d] = np.concatenate([below, rng.choice(tied, size=n - len(below), replace=False)])
+    return out
+
+
+def worst_counts(member: np.ndarray, sets: np.ndarray, t: int) -> np.ndarray:
+    """worst_loss for every row of `sets` (indices into the rows of `member`)."""
+    X = member[sets].astype(bool)                      # (draws, n, G)
+    best = np.zeros(len(sets), dtype=int)
+    for T in scenarios(member.shape[1], t):
+        best = np.maximum(best, X[:, :, list(T)].any(axis=2).sum(axis=1))
+    return best
+
+
+def object_features(net, obs, n: int, rng) -> dict:
+    """Features of one object computed before any optimisation: exposure and
+    worst-case counts of the cheapest set (with random tie-breaking), under the
+    candidate sets and under the true domains."""
+    G = net.G
+    d = np.array([len(Di) for Di in obs.D])
+    wrong = np.array([int(net.g[i]) not in obs.D[i] for i in range(len(obs.D))])
+    cheap = cheapest_draws(net.cost, n, rng, FEATURE_DRAWS)
+    cand, true = membership(obs.D, G), one_hot(net.g, G)
+    big = int(np.bincount(net.g, minlength=G).argmax())
+    lists_big = np.array([big in Di for Di in obs.D])
+    out = {"n_amb": int(obs.n_ambiguous), "n_wrong": int(obs.n_wrong),
+           "mean_d": float(d.mean()), "amb_cheap": float((d[cheap] > 1).sum(axis=1).mean()),
+           "wrong_cheap": float(wrong[cheap].sum(axis=1).mean()),
+           # providers whose candidate set lists the largest domain, all and misdescribed only
+           "big_listed": int(lists_big.sum()), "wrong_big_listed": int((lists_big & wrong).sum())}
+    for t in (1, 2):
+        if t > G - 1:
+            continue
+        phi = np.array([exposure(int(x), G, t) for x in d])
+        Lc, Lt = worst_counts(cand, cheap, t), worst_counts(true, cheap, t)
+        out[f"expo{t}_cheap"] = float(phi[cheap].sum(axis=1).mean())
+        out[f"expo{t}_min"] = float(np.sort(phi)[:n].sum())     # budget-free necessary condition
+        out[f"Lobs{t}_cheap"] = float(Lc.mean())
+        out[f"Lobs{t}_cheap_min"] = int(Lc.min())
+        out[f"Ltrue{t}_cheap"] = float(Lt.mean())
+        out[f"Ltrue{t}_cheap_min"] = int(Lt.min())
+    return out
+
+
 def run_task(task):
-    """One condition on one network: all sessions, all policies."""
+    """One condition on one network: all sessions, all policies.
+    Returns (condition name, network index, records, object features)."""
     cond, net_idx, base, sessions = task
     m, G, n, k = int(cond["m"]), int(cond["G"]), int(cond["n"]), int(cond["k"])
     net_seq = np.random.SeedSequence([base, net_idx, m, G, DIST_CODE[cond["dist"]]])
-    net = make_network(np.random.default_rng(net_seq), m, G, cond["dist"])
+    net = make_network(np.random.default_rng(net_seq), m, G, cond["dist"],
+                       cost_model=cond.get("cost_model", "uniform"))
     B = budget(net.cost, n, int(cond["budget_pct"]))
     cheap_n = float(np.sort(net.cost)[:n].sum())
-    records = []
+    thr = float(np.sort(net.cost)[n - 1])
+    slots = n - int((net.cost < thr).sum())          # cheapest-set places left for providers at cost thr
+    nested = cond.get("generator", "v1") == "nested"
+    records, objects = [], []
     for s in range(sessions):
         obs_rng = np.random.default_rng(np.random.SeedSequence([base, net_idx, s, 1]))
-        obs = observe(obs_rng, net, amb=float(cond["amb"]),
-                      full_unknown=float(cond["full_unknown"]),
-                      wrong=float(cond["wrong"]), wrong_mode=cond["wrong_mode"])
+        if nested:
+            obs = observe_nested(obs_rng, net, amb=float(cond["amb"]),
+                                 structure=cond.get("structure", "uniform"),
+                                 order=cond.get("order", "random"))
+        else:
+            obs = observe(obs_rng, net, amb=float(cond["amb"]),
+                          full_unknown=float(cond["full_unknown"]),
+                          wrong=float(cond["wrong"]), wrong_mode=cond["wrong_mode"])
+        if cond.get("features"):
+            frng = np.random.default_rng(np.random.SeedSequence([base, net_idx, s, 3]))
+            feat = {"cond": cond["name"], "net": net_idx, "session": s, "C0": cheap_n, "budget": B}
+            feat.update(object_features(net, obs, n, frng))
+            objects.append(feat)
         cache = {}   # min-max results of this observation, shared by policies with the same model and t
         for policy in cond["policies"]:
             spec = parse_policy(policy)
@@ -110,12 +209,24 @@ def run_task(task):
                 rec["selected"] = x is not None
                 if x is not None:
                     rec.update(evaluate(x, net.g, obs.D, net.cost, n, k, B, G))
-                    rec["sel"] = np.flatnonzero(x).tolist()
+                    S = np.flatnonzero(x)
+                    rec["sel"] = S.tolist()
+                    # providers taken outside the cheapest set, ties resolved in the set's favour
+                    kept = int((net.cost[S] < thr).sum()) + min(int((net.cost[S] == thr).sum()), slots)
+                    rec["outside_cheap"] = n - kept
+                if spec.mode == "cap" and rec.get("claimed") is False and cond.get("free_resolve"):
+                    W = risk_matrix(spec.kind, spec.t, net.g, obs.D, obs.label, G)
+                    xf, fi = cheapest_within(W, net.cost, n, math.inf, n - k - spec.s,
+                                             scale=risk_scale(spec.kind, obs.D),
+                                             time_limit=float(cond["time_limit"]))
+                    rec["free_status"] = fi.status1   # 2: no set meets the cap at any budget
+                    rec["free_time"] = fi.time1
+                    rec["free_cost"] = None if xf is None else float(net.cost @ xf)
             except Exception as exc:  # keep the run alive, report the failure
                 rec["selected"] = False
                 rec["error"] = f"{type(exc).__name__}: {exc}"
             records.append(rec)
-    return cond["name"], net_idx, records
+    return cond["name"], net_idx, records, objects
 
 
 def _quiet_worker():
@@ -189,26 +300,33 @@ def main() -> None:
         "python": platform.python_version(), "numpy": np.__version__,
         "scipy": scipy.__version__, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    tasks = [(c, i, base, args.sessions) for c in conds for i in range(args.networks)]
+    tasks = [(c, i, base, int(c.get("sessions") or args.sessions))
+             for c in conds for i in range(int(c.get("networks") or args.networks))]
     t0 = time.time()
     errors = 0
-    current, raw, gz = None, None, None
+    current, files = None, []
+
+    def close(fs):
+        for raw, gz in fs:
+            gz.close()
+            raw.close()
+
     with Pool(args.workers, initializer=_quiet_worker) as pool:
-        for done, (name, net_idx, recs) in enumerate(pool.imap(run_task, tasks, chunksize=1), 1):
+        for done, (name, net_idx, recs, objs) in enumerate(pool.imap(run_task, tasks, chunksize=1), 1):
             if name != current:
-                if gz is not None:
-                    gz.close()
-                    raw.close()
-                raw, gz = open_gz(out / f"{name}.jsonl.gz")
+                close(files)
+                files = [open_gz(out / f"{name}.jsonl.gz")]
+                if objs:
+                    files.append(open_gz(out / f"{name}.objects.jsonl.gz"))
                 current = name
             for rec in recs:
                 errors += "error" in rec
-                gz.write((json.dumps(rec, sort_keys=True) + "\n").encode())
+                files[0][1].write((json.dumps(rec, sort_keys=True) + "\n").encode())
+            for obj in objs:
+                files[1][1].write((json.dumps(obj, sort_keys=True) + "\n").encode())
             print(f"[{done}/{len(tasks)}] {name} net={net_idx} "
                   f"elapsed={time.time() - t0:.0f}s", file=sys.stderr, flush=True)
-    if gz is not None:
-        gz.close()
-        raw.close()
+    close(files)
 
     meta["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
     meta["elapsed_s"] = round(time.time() - t0, 1)
