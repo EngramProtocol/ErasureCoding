@@ -6,6 +6,8 @@ For every object paired at t (B3.t{t}s0 and B4.t{t}s0 both claim), with p = n - 
 where L*_min is the smallest worst-case count among 32 random cheapest sets. The script
 prints the cell means and the correlations between cells. The cost-model and order
 variants are left out of the correlations, since they change the cost of a replacement.
+Because pi_prot and X_true do not depend on the observation, cells that share networks
+repeat them; the last line therefore also correlates them over the distinct settings.
 
     python tools/explore_round6/excess.py results/dot6/main
 """
@@ -56,14 +58,30 @@ def main(results: str) -> None:
     agg = []
     for (cond, t), rs in sorted(cells.items()):
         m = {k: float(np.mean([r[k] for r in rs])) for k in ("prot", "xt", "unc", "xu", "rep_unc")}
+        m["t"] = t
         agg.append((cond, m))
         print(f"{cond + ' t=' + str(t):22s} {len(rs):5d} {m['prot']:7.2f} {m['xt']:6.2f} {m['unc']:7.2f} {m['xu']:6.2f} {m['rep_unc']:11.2f}")
-    keep = [m for cond, m in agg if "bigcheap" not in cond and "cheapamb" not in cond]
+    keep = [(cond, m) for cond, m in agg if "bigcheap" not in cond and "cheapamb" not in cond]
     for x, y, label in (("xt", "prot", "X_true and pi_prot"), ("xu", "unc", "X_unc and pi_unc")):
-        a, b = np.array([m[x] for m in keep]), np.array([m[y] for m in keep])
+        a, b = np.array([m[x] for _, m in keep]), np.array([m[y] for _, m in keep])
         slope, icpt = np.polyfit(a, b, 1)
         print(f"{len(keep)} cells, {label}: correlation {np.corrcoef(a, b)[0, 1]:.3f}, "
               f"slope {slope:.2f} points of C0 per provider, intercept {icpt:.2f}")
+    # pi_prot and X_true depend on the network, the code and t only. Conditions of one
+    # network type share their networks, so the cells above repeat these values; average
+    # them per distinct setting before correlating.
+    settings = defaultdict(list)
+    for cond, m in keep:
+        net = "balanced" if "_bal_" in cond else "skewed"
+        code = "RS(16,8)" if "rs8" in cond else "RS(16,12)" if "rs12" in cond else "RS(16,10)"
+        G = 16 if "G16" in cond else 8
+        settings[(net, code, G, m["t"])].append(m)
+    a = np.array([np.mean([m["xt"] for m in ms]) for ms in settings.values()])
+    b = np.array([np.mean([m["prot"] for m in ms]) for ms in settings.values()])
+    slope, icpt = np.polyfit(a, b, 1)
+    print(f"{len(settings)} distinct settings (network, code, G, t), X_true and pi_prot: "
+          f"correlation {np.corrcoef(a, b)[0, 1]:.3f}, slope {slope:.2f} points of C0 per provider, "
+          f"intercept {icpt:.2f}")
 
 
 if __name__ == "__main__":
